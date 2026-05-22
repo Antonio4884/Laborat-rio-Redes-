@@ -1,0 +1,286 @@
+version: '3.8'
+
+services:
+  # ==================== SWITCHES HUAWEI ====================
+  huawei-switch-1:
+    build:
+      context: ./docker/huawei-switch
+      dockerfile: Dockerfile
+    container_name: huawei-switch-1
+    hostname: huawei-switch-1
+    networks:
+      - lab-network
+    ports:
+      - "8001:22"
+      - "9001:161"
+      - "9001:162"
+    environment:
+      - SWITCH_NAME=HuaweiSwitch1
+      - SWITCH_MODEL=S5700
+      - SNMP_ENABLED=true
+      - FAILURE_INJECTION=true
+    volumes:
+      - ./config/switch1:/etc/huawei-config
+      - switch1-logs:/var/log/huawei
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "22"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  huawei-switch-2:
+    build:
+      context: ./docker/huawei-switch
+      dockerfile: Dockerfile
+    container_name: huawei-switch-2
+    hostname: huawei-switch-2
+    networks:
+      - lab-network
+    ports:
+      - "8002:22"
+      - "9002:161"
+      - "9002:162"
+    environment:
+      - SWITCH_NAME=HuaweiSwitch2
+      - SWITCH_MODEL=S5700
+      - SNMP_ENABLED=true
+      - FAILURE_INJECTION=true
+    volumes:
+      - ./config/switch2:/etc/huawei-config
+      - switch2-logs:/var/log/huawei
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "22"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  huawei-switch-3:
+    build:
+      context: ./docker/huawei-switch
+      dockerfile: Dockerfile
+    container_name: huawei-switch-3
+    hostname: huawei-switch-3
+    networks:
+      - lab-network
+    ports:
+      - "8003:22"
+      - "9003:161"
+      - "9003:162"
+    environment:
+      - SWITCH_NAME=HuaweiSwitch3
+      - SWITCH_MODEL=S5700
+      - SNMP_ENABLED=true
+      - FAILURE_INJECTION=true
+    volumes:
+      - ./config/switch3:/etc/huawei-config
+      - switch3-logs:/var/log/huawei
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "22"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==================== MONITORAMENTO ====================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    hostname: prometheus
+    networks:
+      - lab-network
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    depends_on:
+      - huawei-switch-1
+      - huawei-switch-2
+      - huawei-switch-3
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9090/graph"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    hostname: grafana
+    networks:
+      - lab-network
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin123
+      - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-simple-json-datasource
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: node-exporter
+    hostname: node-exporter
+    networks:
+      - lab-network
+    ports:
+      - "9100:9100"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9100/metrics"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  snmp-exporter:
+    image: prom/snmp-exporter:latest
+    container_name: snmp-exporter
+    hostname: snmp-exporter
+    networks:
+      - lab-network
+    ports:
+      - "9116:9116"
+    volumes:
+      - ./monitoring/snmp-exporter/snmp.yml:/etc/snmp_exporter/snmp.yml:ro
+    command:
+      - '--config.file=/etc/snmp_exporter/snmp.yml'
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9116/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==================== LOGGING & SYSLOG ====================
+  syslog-server:
+    image: linuxserver/syslog-ng:latest
+    container_name: syslog-server
+    hostname: syslog-server
+    networks:
+      - lab-network
+    ports:
+      - "514:514/udp"
+      - "514:514/tcp"
+    volumes:
+      - syslog-data:/var/log/syslog-ng
+      - ./monitoring/syslog-ng/syslog-ng.conf:/etc/syslog-ng/syslog-ng.conf:ro
+    environment:
+      - TZ=UTC
+
+  # ==================== ELASTICSEARCH & KIBANA ====================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.0.0
+    container_name: elasticsearch
+    hostname: elasticsearch
+    networks:
+      - lab-network
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    environment:
+      - discovery.type=single-node
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - xpack.security.enabled=false
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200 >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.0.0
+    container_name: kibana
+    hostname: kibana
+    networks:
+      - lab-network
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    depends_on:
+      - elasticsearch
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:5601/api/status >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.0.0
+    container_name: logstash
+    hostname: logstash
+    networks:
+      - lab-network
+    ports:
+      - "5000:5000/udp"
+      - "5000:5000/tcp"
+    volumes:
+      - ./monitoring/logstash/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - logstash-data:/usr/share/logstash/data
+    depends_on:
+      - elasticsearch
+    environment:
+      - "LS_JAVA_OPTS=-Xmx256m -Xms256m"
+
+  # ==================== FERRAMENTAS DE TESTE ====================
+  monitoring-station:
+    build:
+      context: ./docker/monitoring-station
+      dockerfile: Dockerfile
+    container_name: monitoring-station
+    hostname: monitoring-station
+    networks:
+      - lab-network
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./scripts:/opt/scripts:ro
+      - ./config:/opt/config:ro
+      - monitoring-logs:/var/log/monitoring
+    depends_on:
+      - huawei-switch-1
+      - huawei-switch-2
+      - huawei-switch-3
+      - prometheus
+    command: /opt/scripts/start-monitoring.sh
+
+networks:
+  lab-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.25.0.0/16
+
+volumes:
+  prometheus-data:
+  grafana-data:
+  switch1-logs:
+  switch2-logs:
+  switch3-logs:
+  syslog-data:
+  elasticsearch-data:
+  logstash-data:
+  monitoring-logs:
